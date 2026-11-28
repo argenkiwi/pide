@@ -3,7 +3,7 @@
 //!
 //! See `specs/pide.md`.
 
-use crate::engine::{Node, Transition, Walk};
+use crate::nodes::Flow::Ran;
 use crate::nodes::build_image::{self, BuildImage};
 use crate::nodes::check_config::{self, CheckConfig};
 use crate::nodes::detect_runtime::{self, DetectRuntime};
@@ -17,31 +17,28 @@ use crate::nodes::launch::{self, Launch};
 use crate::nodes::resolve_target::{self, ResolveTarget};
 use crate::nodes::save_config::{self, SaveConfig};
 use crate::nodes::select_model::{self, SelectModel};
-use crate::nodes::{HasError, HasImage, HasModel, HasModels, HasRuntime, HasServer, HasTarget};
+use crate::nodes::{
+    Blocking, Env, HasError, HasFatal, HasImage, HasModel, HasModels, HasRuntime, HasServer,
+    HasTarget,
+};
+use anda::{Exit, Graph, GraphBuilder};
 use std::env;
+use std::error::Error as StdError;
 use std::path::{Path, PathBuf};
+use tokio::runtime::Handle;
 
-/// What can stop the walk early.
+/// What can stop the graph early.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    /// A node failed (reading input, writing pide's files, running the engine).
     #[error(transparent)]
-    EnsureContainerfile(#[from] ensure_containerfile::Error),
-    #[error(transparent)]
-    EnterHost(#[from] enter_host::Error),
-    #[error(transparent)]
-    SelectModel(#[from] select_model::Error),
-    #[error(transparent)]
-    SaveConfig(#[from] save_config::Error),
-    #[error(transparent)]
-    EnsurePrompt(#[from] ensure_prompt::Error),
-    #[error(transparent)]
-    BuildImage(#[from] build_image::Error),
-    /// The walk ended at `FAIL`, which has already reported why.
+    Node(Box<dyn StdError + Send + Sync>),
+    /// The graph ended at `FAIL`, which has already reported why.
     #[error("pide stopped before Pi could run")]
     Failed,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug, Default)]
 struct State {
     target: PathBuf,
     runtime: String,
@@ -50,7 +47,16 @@ struct State {
     models: Vec<String>,
     model: String,
     image: String,
+    /// Why the graph is heading to `FAIL`, already worded for the user.
     error: Option<String>,
+    /// A node failed outright, so the graph halted.
+    fatal: Option<Box<dyn StdError + Send + Sync>>,
+}
+
+impl HasFatal for State {
+    fn set_fatal(&mut self, error: Box<dyn StdError + Send + Sync>) {
+        self.fatal = Some(error);
+    }
 }
 
 impl HasTarget for State {
@@ -122,23 +128,7 @@ impl HasError for State {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Id {
-    ResolveTarget,
-    DetectRuntime,
-    EnsureContainerfile,
-    CheckConfig,
-    EnterHost,
-    FetchModels,
-    SelectModel,
-    SaveConfig,
-    EnsurePrompt,
-    BuildImage,
-    Launch,
-    Finish,
-    Fail,
-}
-
+/// The nodes of the graph, each with its own utils.
 #[derive(Default)]
 struct Pide<
     A = resolve_target::SystemUtils,
@@ -177,97 +167,123 @@ impl Pide {
     }
 }
 
-impl<A, B, C, D, E, F, G, H, I, J, K, L, M> Walk for Pide<A, B, C, D, E, F, G, H, I, J, K, L, M>
+impl<A, B, C, D, E, F, G, H, I, J, K, L, M> Pide<A, B, C, D, E, F, G, H, I, J, K, L, M>
 where
-    A: resolve_target::Utils + Sync,
-    B: detect_runtime::Utils + Sync,
-    C: ensure_containerfile::Utils + Sync,
-    D: check_config::Utils + Sync,
-    E: enter_host::Utils + Sync,
-    F: fetch_models::Utils + Sync,
-    G: select_model::Utils + Sync,
-    H: save_config::Utils + Sync,
-    I: ensure_prompt::Utils + Sync,
-    J: build_image::Utils + Sync,
-    K: launch::Utils + Sync,
-    L: finish::Utils + Sync,
-    M: fail::Utils + Sync,
+    A: resolve_target::Utils + Send + Sync + 'static,
+    B: detect_runtime::Utils + Send + Sync + 'static,
+    C: ensure_containerfile::Utils + Send + Sync + 'static,
+    D: check_config::Utils + Send + Sync + 'static,
+    E: enter_host::Utils + Send + Sync + 'static,
+    F: fetch_models::Utils + Send + Sync + 'static,
+    G: select_model::Utils + Send + Sync + 'static,
+    H: save_config::Utils + Send + Sync + 'static,
+    I: ensure_prompt::Utils + Send + Sync + 'static,
+    J: build_image::Utils + Send + Sync + 'static,
+    K: launch::Utils + Send + Sync + 'static,
+    L: finish::Utils + Send + Sync + 'static,
+    M: fail::Utils + Send + Sync + 'static,
 {
-    type Id = Id;
-    type State = State;
-    type Error = Error;
+    /// Wires every node's outcomes to its successor. An outcome with no binding ends the
+    /// graph: `Finish` and `Fail` have none, and neither does a node that failed outright.
+    fn graph(self) -> Graph<State, Env> {
+        let mut g = GraphBuilder::<State, Env>::new();
+        let resolve_target = g.add("resolve_target", Blocking(self.resolve_target));
+        let detect_runtime = g.add("detect_runtime", Blocking(self.detect_runtime));
+        let ensure_containerfile =
+            g.add("ensure_containerfile", Blocking(self.ensure_containerfile));
+        let check_config = g.add("check_config", Blocking(self.check_config));
+        let enter_host = g.add("enter_host", Blocking(self.enter_host));
+        let fetch_models = g.add("fetch_models", Blocking(self.fetch_models));
+        let select_model = g.add("select_model", Blocking(self.select_model));
+        let save_config = g.add("save_config", Blocking(self.save_config));
+        let ensure_prompt = g.add("ensure_prompt", Blocking(self.ensure_prompt));
+        let build_image = g.add("build_image", Blocking(self.build_image));
+        let launch = g.add("launch", Blocking(self.launch));
+        let finish = g.add("finish", Blocking(self.finish));
+        let fail = g.add("fail", Blocking(self.fail));
 
-    async fn step(&self, id: Id, state: &mut State) -> Result<Transition<Id>, Error> {
-        Ok(match id {
-            Id::ResolveTarget => {
-                let Ok(outcome) = self.resolve_target.run(state).await;
-                match outcome {
-                    resolve_target::Outcome::Found => Transition::Next(Id::DetectRuntime),
-                    resolve_target::Outcome::Missing => Transition::Next(Id::Fail),
-                }
-            }
-            Id::DetectRuntime => {
-                let Ok(outcome) = self.detect_runtime.run(state).await;
-                match outcome {
-                    detect_runtime::Outcome::Ready => Transition::Next(Id::EnsureContainerfile),
-                    detect_runtime::Outcome::Unavailable => Transition::Next(Id::Fail),
-                }
-            }
-            Id::EnsureContainerfile => match self.ensure_containerfile.run(state).await? {
-                ensure_containerfile::Outcome::Ready => Transition::Next(Id::CheckConfig),
-            },
-            Id::CheckConfig => {
-                let Ok(outcome) = self.check_config.run(state).await;
-                match outcome {
-                    check_config::Outcome::Configured => Transition::Next(Id::EnsurePrompt),
-                    check_config::Outcome::NeedsSetup => Transition::Next(Id::EnterHost),
-                }
-            }
-            Id::EnterHost => match self.enter_host.run(state).await? {
-                enter_host::Outcome::Entered => Transition::Next(Id::FetchModels),
-                enter_host::Outcome::Invalid => Transition::Next(Id::EnterHost),
-                enter_host::Outcome::Cancelled => Transition::Next(Id::Fail),
-            },
-            Id::FetchModels => {
-                let Ok(outcome) = self.fetch_models.run(state).await;
-                match outcome {
-                    fetch_models::Outcome::Found => Transition::Next(Id::SelectModel),
-                    fetch_models::Outcome::Unreachable | fetch_models::Outcome::Empty => {
-                        Transition::Next(Id::EnterHost)
-                    }
-                }
-            }
-            Id::SelectModel => match self.select_model.run(state).await? {
-                select_model::Outcome::Selected => Transition::Next(Id::SaveConfig),
-                select_model::Outcome::Invalid => Transition::Next(Id::SelectModel),
-                select_model::Outcome::Cancelled => Transition::Next(Id::Fail),
-            },
-            Id::SaveConfig => match self.save_config.run(state).await? {
-                save_config::Outcome::Saved => Transition::Next(Id::EnsurePrompt),
-            },
-            Id::EnsurePrompt => match self.ensure_prompt.run(state).await? {
-                ensure_prompt::Outcome::Ready => Transition::Next(Id::BuildImage),
-            },
-            Id::BuildImage => match self.build_image.run(state).await? {
-                build_image::Outcome::Ready => Transition::Next(Id::Launch),
-                build_image::Outcome::Failed => Transition::Next(Id::Fail),
-            },
-            Id::Launch => {
-                let Ok(outcome) = self.launch.run(state).await;
-                match outcome {
-                    launch::Outcome::Exited => Transition::Next(Id::Finish),
-                    launch::Outcome::Failed => Transition::Next(Id::Fail),
-                }
-            }
-            Id::Finish => {
-                let Ok(()) = self.finish.run(state).await;
-                Transition::Halt
-            }
-            Id::Fail => {
-                let Ok(()) = self.fail.run(state).await;
-                Transition::Halt
-            }
+        g.on(
+            resolve_target,
+            Ran(resolve_target::Outcome::Found),
+            detect_runtime,
+        )
+        .on(resolve_target, Ran(resolve_target::Outcome::Missing), fail)
+        .on(
+            detect_runtime,
+            Ran(detect_runtime::Outcome::Ready),
+            ensure_containerfile,
+        )
+        .on(
+            detect_runtime,
+            Ran(detect_runtime::Outcome::Unavailable),
+            fail,
+        )
+        .on(
+            ensure_containerfile,
+            Ran(ensure_containerfile::Outcome::Ready),
+            check_config,
+        )
+        .on(
+            check_config,
+            Ran(check_config::Outcome::Configured),
+            ensure_prompt,
+        )
+        .on(
+            check_config,
+            Ran(check_config::Outcome::NeedsSetup),
+            enter_host,
+        )
+        .on(enter_host, Ran(enter_host::Outcome::Entered), fetch_models)
+        .on(enter_host, Ran(enter_host::Outcome::Invalid), enter_host)
+        .on(enter_host, Ran(enter_host::Outcome::Cancelled), fail)
+        .on(
+            fetch_models,
+            Ran(fetch_models::Outcome::Found),
+            select_model,
+        )
+        .on(
+            fetch_models,
+            Ran(fetch_models::Outcome::Unreachable),
+            enter_host,
+        )
+        .on(fetch_models, Ran(fetch_models::Outcome::Empty), enter_host)
+        .on(
+            select_model,
+            Ran(select_model::Outcome::Selected),
+            save_config,
+        )
+        .on(
+            select_model,
+            Ran(select_model::Outcome::Invalid),
+            select_model,
+        )
+        .on(select_model, Ran(select_model::Outcome::Cancelled), fail)
+        .on(save_config, Ran(save_config::Outcome::Saved), ensure_prompt)
+        .on(
+            ensure_prompt,
+            Ran(ensure_prompt::Outcome::Ready),
+            build_image,
+        )
+        .on(build_image, Ran(build_image::Outcome::Ready), launch)
+        .on(build_image, Ran(build_image::Outcome::Failed), fail)
+        .on(launch, Ran(launch::Outcome::Exited), finish)
+        .on(launch, Ran(launch::Outcome::Failed), fail)
+        .entry(resolve_target);
+        g.build().expect("the graph has an entry")
+    }
+
+    /// Runs the graph from `ResolveTarget` until a node ends it.
+    ///
+    /// anda's nodes are synchronous, so the graph runs on a blocking thread and each node blocks
+    /// on its async body using the current runtime.
+    async fn execute(self, state: State) -> Exit<State> {
+        let handle = Handle::current();
+        tokio::task::spawn_blocking(move || {
+            let mut env = Env { handle };
+            self.graph().run(state, &mut env)
         })
+        .await
+        .expect("the graph panicked")
     }
 }
 
@@ -275,18 +291,21 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`Error::Failed`] if the walk ended at `FAIL` (which has already printed why), or
-/// another [`Error`] if reading input or writing pide's files failed.
+/// Returns [`Error::Failed`] if the graph ended at `FAIL` (which has already printed why), or
+/// [`Error::Node`] if reading input or writing pide's files failed.
 pub async fn run() -> Result<(), Error> {
     let target = env::args_os()
         .nth(1)
         .map_or_else(|| PathBuf::from("."), PathBuf::from);
-    let mut state = State {
+    let state = State {
         target,
         ..State::default()
     };
-    Pide::new().run(Id::ResolveTarget, &mut state).await?;
-    match state.error {
+    let exit = Pide::new().execute(state).await;
+    if let Some(error) = exit.state.fatal {
+        return Err(Error::Node(error));
+    }
+    match exit.state.error {
         Some(_) => Err(Error::Failed),
         None => Ok(()),
     }
@@ -539,23 +558,23 @@ mod tests {
         }
     }
 
-    type Scripted<'a> = Pide<
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
-        &'a Script,
+    type Scripted = Pide<
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
+        &'static Script,
     >;
 
-    fn pide(script: &Script) -> Scripted<'_> {
+    fn pide(script: &'static Script) -> Scripted {
         Pide {
             resolve_target: ResolveTarget::with_utils(script),
             detect_runtime: DetectRuntime::with_utils(script),
@@ -573,16 +592,20 @@ mod tests {
         }
     }
 
-    async fn walk(script: &Script) -> State {
-        let mut state = State {
+    /// Runs the graph against `script`, which is leaked because anda's nodes must be `'static`.
+    async fn walk_exit(script: Script) -> (Exit<State>, &'static Script) {
+        let script: &'static Script = Box::leak(Box::new(script));
+        let state = State {
             target: ".".into(),
             ..State::default()
         };
-        pide(script)
-            .run(Id::ResolveTarget, &mut state)
-            .await
-            .unwrap();
-        state
+        (pide(script).execute(state).await, script)
+    }
+
+    async fn walk(script: Script) -> (State, &'static Script) {
+        let (exit, script) = walk_exit(script).await;
+        assert!(exit.state.fatal.is_none(), "{:?}", exit.state.fatal);
+        (exit.state, script)
     }
 
     fn target() -> &'static Path {
@@ -614,11 +637,12 @@ mod tests {
 
     #[tokio::test]
     async fn sets_up_a_new_project_retrying_bad_input_then_launches() {
-        let script = Script::default()
-            .with_lines(&["ftp://nope", "", "localhost:1234", "9", "2"])
-            .with_model_lists(vec![Err("connection refused"), Ok(&["llama3", "qwen3:8b"])]);
-
-        let state = walk(&script).await;
+        let (state, script) = walk(
+            Script::default()
+                .with_lines(&["ftp://nope", "", "localhost:1234", "9", "2"])
+                .with_model_lists(vec![Err("connection refused"), Ok(&["llama3", "qwen3:8b"])]),
+        )
+        .await;
 
         assert_eq!(state.error, None);
         assert_eq!(state.runtime, "podman");
@@ -646,19 +670,34 @@ mod tests {
         assert_eq!(*script.builds.lock().unwrap(), 1);
         assert_eq!(*script.launches.lock().unwrap(), 1);
         assert_eq!(
-            last_printed(&script),
+            last_printed(script),
             "Changes made with /containerfile take effect the next time you run pide."
         );
     }
 
     #[tokio::test]
-    async fn goes_straight_to_launch_for_a_configured_project_with_a_current_image() {
-        let mut script = configured();
-        script.label = Some(layout::content_hash(
-            ensure_containerfile::BASE_CONTAINERFILE,
-        ));
+    async fn ends_at_finish_on_success_and_at_fail_on_failure() {
+        let (exit, _) = walk_exit(configured()).await;
+        assert_eq!(exit.last_node, "finish");
 
-        let state = walk(&script).await;
+        let (exit, _) = walk_exit(Script {
+            target_exists: false,
+            ..Script::default()
+        })
+        .await;
+        assert_eq!(exit.last_node, "fail");
+    }
+
+    #[tokio::test]
+    async fn goes_straight_to_launch_for_a_configured_project_with_a_current_image() {
+        let script = Script {
+            label: Some(layout::content_hash(
+                ensure_containerfile::BASE_CONTAINERFILE,
+            )),
+            ..configured()
+        };
+
+        let (state, script) = walk(script).await;
 
         assert_eq!(state.error, None);
         assert_eq!(state.model, "qwen3:8b");
@@ -674,11 +713,12 @@ mod tests {
 
     #[tokio::test]
     async fn retries_the_host_when_the_server_has_no_models() {
-        let script = Script::default()
-            .with_lines(&["", "", "1"])
-            .with_model_lists(vec![Ok(&[]), Ok(&["llama3"])]);
-
-        let state = walk(&script).await;
+        let (state, _) = walk(
+            Script::default()
+                .with_lines(&["", "", "1"])
+                .with_model_lists(vec![Ok(&[]), Ok(&["llama3"])]),
+        )
+        .await;
 
         assert_eq!(state.error, None);
         assert_eq!(state.model, "llama3");
@@ -686,16 +726,15 @@ mod tests {
 
     #[tokio::test]
     async fn fails_if_the_target_is_missing() {
-        let script = Script {
+        let (state, script) = walk(Script {
             target_exists: false,
             ..Script::default()
-        };
-
-        let state = walk(&script).await;
+        })
+        .await;
 
         assert!(state.error.is_some());
         assert_eq!(
-            last_printed(&script),
+            last_printed(script),
             "Error: The target folder . does not exist or is not a folder."
         );
         assert_eq!(*script.launches.lock().unwrap(), 0);
@@ -703,22 +742,19 @@ mod tests {
 
     #[tokio::test]
     async fn fails_without_a_container_engine() {
-        let script = Script {
+        let (state, script) = walk(Script {
             engines: &[],
             ..Script::default()
-        };
-
-        let state = walk(&script).await;
+        })
+        .await;
 
         assert!(state.error.is_some());
-        assert!(last_printed(&script).contains("Neither podman nor docker"));
+        assert!(last_printed(script).contains("Neither podman nor docker"));
     }
 
     #[tokio::test]
     async fn fails_if_input_ends_during_setup() {
-        let script = Script::default().with_lines(&[]);
-
-        let state = walk(&script).await;
+        let (state, script) = walk(Script::default().with_lines(&[])).await;
 
         assert_eq!(state.error.as_deref(), Some("No server URL was entered."));
         assert_eq!(*script.launches.lock().unwrap(), 0);
@@ -726,23 +762,23 @@ mod tests {
 
     #[tokio::test]
     async fn fails_if_input_ends_during_model_selection() {
-        let script = Script::default()
-            .with_lines(&[""])
-            .with_model_lists(vec![Ok(&["llama3"])]);
-
-        let state = walk(&script).await;
+        let (state, _) = walk(
+            Script::default()
+                .with_lines(&[""])
+                .with_model_lists(vec![Ok(&["llama3"])]),
+        )
+        .await;
 
         assert_eq!(state.error.as_deref(), Some("No model was selected."));
     }
 
     #[tokio::test]
     async fn fails_if_the_build_fails() {
-        let script = Script {
+        let (state, script) = walk(Script {
             build_ok: false,
             ..configured()
-        };
-
-        let state = walk(&script).await;
+        })
+        .await;
 
         assert!(state.error.unwrap().starts_with("Building the image"));
         assert_eq!(*script.launches.lock().unwrap(), 0);
@@ -750,12 +786,11 @@ mod tests {
 
     #[tokio::test]
     async fn fails_if_the_container_cannot_start() {
-        let script = Script {
+        let (state, _) = walk(Script {
             exit: Some(125),
             ..configured()
-        };
-
-        let state = walk(&script).await;
+        })
+        .await;
 
         assert_eq!(
             state.error.as_deref(),

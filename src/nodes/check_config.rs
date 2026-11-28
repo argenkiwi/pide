@@ -1,4 +1,4 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasModel, HasServer, HasTarget};
 use crate::utils::{files, layout, pi_config};
 use std::convert::Infallible;
@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 
 /// Where [`CheckConfig`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// Pi already has a server and model; both are recorded.
     Configured,

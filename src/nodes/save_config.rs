@@ -1,11 +1,11 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasModel, HasServer, HasTarget};
 use crate::utils::{files, layout, pi_config, server_url};
 use std::io;
 use std::path::{Path, PathBuf};
 
 /// Where [`SaveConfig`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// Pi's configuration was written.
     Saved,

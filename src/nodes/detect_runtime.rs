@@ -1,11 +1,11 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasError, HasRuntime};
 use crate::utils::container;
 use std::convert::Infallible;
 use std::future::Future;
 
 /// Where [`DetectRuntime`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// An engine is installed and running; the runtime is recorded.
     Ready,
