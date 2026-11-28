@@ -1,4 +1,4 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasError, HasServer};
 use crate::utils::{server_url, terminal};
 use std::io;
@@ -7,7 +7,7 @@ use std::io;
 pub const DEFAULT_URL: &str = "http://localhost:11434";
 
 /// Where [`EnterHost`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// A valid URL was entered (or the default taken) and recorded.
     Entered,

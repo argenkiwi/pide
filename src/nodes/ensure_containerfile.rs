@@ -1,5 +1,5 @@
-use crate::engine::Node;
 use crate::nodes::HasTarget;
+use crate::nodes::Node;
 use crate::utils::{files, layout};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,7 @@ ENTRYPOINT ["pi"]
 pub const GITIGNORE: &str = "# Pi session history\npi/sessions/\n";
 
 /// Where [`EnsureContainerfile`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// The Containerfile and `.gitignore` exist.
     Ready,

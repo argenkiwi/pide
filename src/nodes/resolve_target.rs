@@ -1,11 +1,11 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasError, HasTarget};
 use crate::utils::files;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 
 /// Where [`ResolveTarget`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// The target is an existing folder; it now holds its absolute path.
     Found,

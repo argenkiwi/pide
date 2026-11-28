@@ -5,10 +5,8 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 
-[workspace]
-members = [".", "xtask"]
-
 [dependencies]
+anda = { git = "https://github.com/argenkiwi/anda", rev = "bbe1d4cbe62530f1710724d5c5900974a528ae38" }
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

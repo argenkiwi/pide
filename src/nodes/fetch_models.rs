@@ -1,4 +1,4 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasModels, HasServer};
 use crate::utils::llm;
 use std::convert::Infallible;
@@ -6,7 +6,7 @@ use std::error::Error as _;
 use std::future::Future;
 
 /// Where [`FetchModels`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// The server offers models; they are recorded.
     Found,

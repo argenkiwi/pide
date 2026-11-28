@@ -3,15 +3,9 @@
 version = 4
 
 [[package]]
-name = "ambler"
-version = "0.1.1"
-source = "git+https://github.com/argenkiwi/ambler-rs#b573e4756c7a02f4ed39a2bc973ee8a10183ea95"
-dependencies = [
- "proc-macro2",
- "syn 2.0.117",
- "thiserror",
- "tokio",
-]
+name = "anda"
+version = "0.1.0"
+source = "git+https://github.com/argenkiwi/anda?rev=bbe1d4cbe62530f1710724d5c5900974a528ae38#bbe1d4cbe62530f1710724d5c5900974a528ae38"
 
 [[package]]
 name = "atomic-waker"
@@ -641,6 +635,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 name = "pide"
 version = "0.1.0"
 dependencies = [
+ "anda",
  "reqwest",
  "serde",
  "serde_json",
@@ -1532,14 +1527,6 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
-
-[[package]]
-name = "xtask"
-version = "0.1.0"
-dependencies = [
- "ambler",
- "tokio",
-]
 
 [[package]]
 name = "yoke"

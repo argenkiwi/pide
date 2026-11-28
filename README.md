@@ -42,7 +42,7 @@ The full behaviour is in [`specs/pide.md`](specs/pide.md).
 
 ## How it is built
 
-PiDE is a walk: a small engine (`src/engine.rs`) runs small nodes (`src/nodes/`) that are wired together by `src/walks/pide.rs`, with every side effect behind a utils trait so tests can mock it.
+PiDE is a graph: the [`anda`](https://github.com/argenkiwi/anda) library runs small nodes (`src/nodes/`) that are wired together by `src/walks/pide.rs`, with every side effect behind a utils trait so tests can mock it.
 
 ## Development
 

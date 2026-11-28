@@ -1,10 +1,10 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasError, HasModel, HasModels};
 use crate::utils::terminal;
 use std::io;
 
 /// Where [`SelectModel`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// A model was picked and recorded.
     Selected,

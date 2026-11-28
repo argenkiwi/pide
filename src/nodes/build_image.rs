@@ -1,4 +1,4 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasError, HasImage, HasRuntime, HasTarget};
 use crate::utils::{container, files, layout};
 use std::future::Future;
@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Where [`BuildImage`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// The image matches the Containerfile, either already or after a build.
     Ready,

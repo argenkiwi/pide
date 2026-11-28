@@ -1,4 +1,4 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasError, HasImage, HasRuntime, HasTarget};
 use crate::utils::{container, git, layout, server_url};
 use std::convert::Infallible;
@@ -22,7 +22,7 @@ const GIT_IDENTITY: &[(&str, &str)] = &[
 const PI_ENV: &[&str] = &["PI_TELEMETRY=0", "PI_SKIP_VERSION_CHECK=1"];
 
 /// Where [`Launch`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// Pi ran and exited.
     Exited,

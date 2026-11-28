@@ -1,4 +1,4 @@
-use crate::engine::Node;
+use crate::nodes::Node;
 use crate::nodes::{HasModel, HasTarget};
 use std::convert::Infallible;
 

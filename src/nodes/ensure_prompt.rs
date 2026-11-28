@@ -1,5 +1,5 @@
-use crate::engine::Node;
 use crate::nodes::HasTarget;
+use crate::nodes::Node;
 use crate::utils::{files, layout};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,7 @@ $@
 "#;
 
 /// Where [`EnsurePrompt`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Outcome {
     /// The `/containerfile` prompt exists.
     Ready,
