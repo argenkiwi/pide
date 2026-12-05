@@ -1,59 +1,59 @@
-use std::path::{Path, PathBuf};
+//! Nodes of the pide graph.
 
-pub mod build_image;
-pub mod check_config;
-pub mod detect_runtime;
-pub mod ensure_containerfile;
-pub mod ensure_prompt;
-pub mod enter_host;
-pub mod fail;
-pub mod fetch_models;
-pub mod finish;
-pub mod launch;
-pub mod resolve_target;
-pub mod save_config;
-pub mod select_model;
+mod build_image;
+mod check_config;
+mod detect_runtime;
+mod ensure_containerfile;
+mod ensure_prompt;
+mod enter_host;
+mod fail;
+mod fetch_models;
+mod finish;
+mod launch;
+mod resolve_target;
+mod save_config;
+mod select_models;
 
-/// A state that targets a project folder.
-pub trait HasTarget {
-    fn target(&self) -> &Path;
-    fn target_mut(&mut self) -> &mut PathBuf;
+pub use build_image::{BuildImageNode, BuildImageOutcome};
+pub use check_config::{CheckConfigNode, CheckConfigOutcome};
+pub use detect_runtime::{DetectRuntimeNode, DetectRuntimeOutcome};
+#[cfg(test)]
+pub use ensure_containerfile::{BASE_CONTAINERFILE, GITIGNORE};
+pub use ensure_containerfile::{EnsureContainerfileNode, EnsureContainerfileOutcome};
+#[cfg(test)]
+pub use ensure_prompt::PROMPT;
+pub use ensure_prompt::{EnsurePromptNode, EnsurePromptOutcome};
+pub use enter_host::{EnterHostNode, EnterHostOutcome};
+pub use fail::{FailNode, FailOutcome};
+pub use fetch_models::{FetchModelsNode, FetchModelsOutcome};
+pub use finish::{FinishNode, FinishOutcome};
+pub use launch::{LaunchNode, LaunchOutcome};
+pub use resolve_target::{ResolveTargetNode, ResolveTargetOutcome};
+pub use save_config::{SaveConfigNode, SaveConfigOutcome};
+pub use select_models::{SelectModelsNode, SelectModelsOutcome};
+
+use std::path::Path;
+
+use crate::ports::Files;
+use crate::state::State;
+
+/// Records `message` as the reason the graph is heading to `Fail`, which prints it.
+pub(crate) fn fail(state: &mut State, message: impl Into<String>) {
+    state.error = Some(message.into());
 }
 
-/// A state that knows which container engine (`podman` or `docker`) to drive.
-pub trait HasRuntime {
-    fn runtime(&self) -> &str;
-    fn runtime_mut(&mut self) -> &mut String;
-}
-
-/// A state that knows the LLM server, both as the host sees it and as the container sees it.
-pub trait HasServer {
-    fn host_url(&self) -> &str;
-    fn host_url_mut(&mut self) -> &mut String;
-    fn container_url(&self) -> &str;
-    fn container_url_mut(&mut self) -> &mut String;
-}
-
-/// A state that holds the models a server offers.
-pub trait HasModels {
-    fn models(&self) -> &[String];
-    fn models_mut(&mut self) -> &mut Vec<String>;
-}
-
-/// A state that holds the selected model.
-pub trait HasModel {
-    fn model(&self) -> &str;
-    fn model_mut(&mut self) -> &mut String;
-}
-
-/// A state that names a container image.
-pub trait HasImage {
-    fn image(&self) -> &str;
-    fn image_mut(&mut self) -> &mut String;
-}
-
-/// A state that can record why the walk failed.
-pub trait HasError {
-    fn error(&self) -> Option<&str>;
-    fn error_mut(&mut self) -> &mut Option<String>;
+/// Writes `contents` to `path`, or records why it could not be written.
+pub(crate) fn write_or_fail(
+    files: &mut impl Files,
+    state: &mut State,
+    path: &Path,
+    contents: &str,
+) -> bool {
+    match files.write(path, contents) {
+        Ok(()) => true,
+        Err(e) => {
+            fail(state, format!("Could not write {}: {e}", path.display()));
+            false
+        }
+    }
 }

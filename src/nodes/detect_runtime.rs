@@ -1,199 +1,104 @@
-use crate::engine::Node;
-use crate::nodes::{HasError, HasRuntime};
-use crate::utils::container;
-use std::convert::Infallible;
-use std::future::Future;
+use anda::Node;
 
-/// Where [`DetectRuntime`] leaves the walk.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
+use super::fail;
+use crate::ports::Engine;
+use crate::state::State;
+
+/// Engines pide can drive, in order of preference.
+const ENGINES: [&str; 2] = ["podman", "docker"];
+
+/// Where [`DetectRuntimeNode`] leaves the graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DetectRuntimeOutcome {
     /// An engine is installed and running; the runtime is recorded.
     Ready,
     /// No engine is installed, or the preferred one is not running; the error is recorded.
     Unavailable,
 }
 
-pub trait Utils {
-    /// Returns `true` if the `engine` command is installed.
-    fn is_installed(&self, engine: &str) -> bool;
-    /// Returns `true` if `engine` is running and answering.
-    fn is_running(&self, engine: &str) -> impl Future<Output = bool> + Send;
-}
+/// Picks the container engine, podman if installed, otherwise docker, and checks it is running.
+pub struct DetectRuntimeNode;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemUtils;
+impl<E: Engine> Node<State, E> for DetectRuntimeNode {
+    type Outcome = DetectRuntimeOutcome;
 
-impl Utils for SystemUtils {
-    fn is_installed(&self, engine: &str) -> bool {
-        container::is_installed(engine)
-    }
-
-    fn is_running(&self, engine: &str) -> impl Future<Output = bool> + Send {
-        container::is_running(engine)
-    }
-}
-
-/// Picks the container engine: podman if installed, otherwise docker, and checks it is running.
-#[derive(Clone, Debug, Default)]
-pub struct DetectRuntime<U = SystemUtils> {
-    utils: U,
-}
-
-impl DetectRuntime {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl<U> DetectRuntime<U> {
-    #[must_use]
-    pub fn with_utils(utils: U) -> Self {
-        Self { utils }
-    }
-}
-
-impl<S, U> Node<S> for DetectRuntime<U>
-where
-    S: HasRuntime + HasError + Send,
-    U: Utils + Sync,
-{
-    type Outcome = Outcome;
-    type Error = Infallible;
-
-    async fn run(&self, state: &mut S) -> Result<Outcome, Infallible> {
-        let Some(&engine) = container::ENGINES
-            .iter()
-            .find(|engine| self.utils.is_installed(engine))
-        else {
-            *state.error_mut() = Some(
-                "Neither podman nor docker is installed. Install Podman Desktop or Docker Desktop and try again."
-                    .to_string(),
+    fn run(&mut self, mut state: State, env: &mut E) -> (State, DetectRuntimeOutcome) {
+        let Some(engine) = ENGINES.into_iter().find(|engine| env.is_installed(engine)) else {
+            fail(
+                &mut state,
+                "Neither podman nor docker is installed. Install Podman Desktop or Docker Desktop and try again.",
             );
-            return Ok(Outcome::Unavailable);
+            return (state, DetectRuntimeOutcome::Unavailable);
         };
-        if !self.utils.is_running(engine).await {
+        if !env.is_running(engine) {
             let hint = if engine == "podman" {
                 "start it with `podman machine start`"
             } else {
                 "start Docker Desktop (or the Docker daemon)"
             };
-            *state.error_mut() = Some(format!(
-                "{engine} is installed but not running: {hint} and try again."
-            ));
-            return Ok(Outcome::Unavailable);
+            fail(
+                &mut state,
+                format!("{engine} is installed but not running: {hint} and try again."),
+            );
+            return (state, DetectRuntimeOutcome::Unavailable);
         }
-        *state.runtime_mut() = engine.to_string();
-        Ok(Outcome::Ready)
+        state.runtime = engine.to_string();
+        (state, DetectRuntimeOutcome::Ready)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::ScriptedEnv;
 
-    #[derive(Default)]
-    struct MockState {
-        runtime: String,
-        error: Option<String>,
+    fn detect(
+        installed: Vec<&'static str>,
+        running: Vec<&'static str>,
+    ) -> (State, DetectRuntimeOutcome) {
+        let mut env = ScriptedEnv {
+            installed,
+            running,
+            ..ScriptedEnv::default()
+        };
+        DetectRuntimeNode.run(State::default(), &mut env)
     }
 
-    impl HasRuntime for MockState {
-        fn runtime(&self) -> &str {
-            &self.runtime
-        }
-        fn runtime_mut(&mut self) -> &mut String {
-            &mut self.runtime
-        }
-    }
+    #[test]
+    fn prefers_podman() {
+        let (state, outcome) = detect(vec!["docker", "podman"], vec!["docker", "podman"]);
 
-    impl HasError for MockState {
-        fn error(&self) -> Option<&str> {
-            self.error.as_deref()
-        }
-        fn error_mut(&mut self) -> &mut Option<String> {
-            &mut self.error
-        }
-    }
-
-    struct MockUtils {
-        installed: &'static [&'static str],
-        running: &'static [&'static str],
-    }
-
-    impl Utils for MockUtils {
-        fn is_installed(&self, engine: &str) -> bool {
-            self.installed.contains(&engine)
-        }
-        async fn is_running(&self, engine: &str) -> bool {
-            self.running.contains(&engine)
-        }
-    }
-
-    async fn run(utils: MockUtils) -> (Outcome, MockState) {
-        let mut state = MockState::default();
-        let Ok(outcome) = DetectRuntime::with_utils(utils).run(&mut state).await;
-        (outcome, state)
-    }
-
-    #[tokio::test]
-    async fn prefers_podman_when_both_are_available() {
-        let (outcome, state) = run(MockUtils {
-            installed: &["podman", "docker"],
-            running: &["podman", "docker"],
-        })
-        .await;
-
-        assert_eq!(outcome, Outcome::Ready);
+        assert_eq!(outcome, DetectRuntimeOutcome::Ready);
         assert_eq!(state.runtime, "podman");
     }
 
-    #[tokio::test]
-    async fn falls_back_to_docker() {
-        let (outcome, state) = run(MockUtils {
-            installed: &["docker"],
-            running: &["docker"],
-        })
-        .await;
+    #[test]
+    fn falls_back_to_docker() {
+        let (state, outcome) = detect(vec!["docker"], vec!["docker"]);
 
-        assert_eq!(outcome, Outcome::Ready);
+        assert_eq!(outcome, DetectRuntimeOutcome::Ready);
         assert_eq!(state.runtime, "docker");
     }
 
-    #[tokio::test]
-    async fn is_unavailable_if_no_engine_is_installed() {
-        let (outcome, state) = run(MockUtils {
-            installed: &[],
-            running: &[],
-        })
-        .await;
+    #[test]
+    fn explains_how_to_install_an_engine() {
+        let (state, outcome) = detect(vec![], vec![]);
 
-        assert_eq!(outcome, Outcome::Unavailable);
-        assert_eq!(state.runtime, "");
-        assert!(state.error.unwrap().contains("Neither podman nor docker"));
+        assert_eq!(outcome, DetectRuntimeOutcome::Unavailable);
+        assert!(
+            state
+                .error
+                .unwrap()
+                .starts_with("Neither podman nor docker")
+        );
     }
 
-    #[tokio::test]
-    async fn is_unavailable_with_a_hint_if_podman_is_not_running() {
-        let (outcome, state) = run(MockUtils {
-            installed: &["podman", "docker"],
-            running: &["docker"],
-        })
-        .await;
-
-        assert_eq!(outcome, Outcome::Unavailable);
+    #[test]
+    fn explains_how_to_start_the_engine() {
+        let (state, _) = detect(vec!["podman"], vec![]);
         assert!(state.error.unwrap().contains("podman machine start"));
-    }
 
-    #[tokio::test]
-    async fn is_unavailable_with_a_hint_if_docker_is_not_running() {
-        let (outcome, state) = run(MockUtils {
-            installed: &["docker"],
-            running: &[],
-        })
-        .await;
-
-        assert_eq!(outcome, Outcome::Unavailable);
+        let (state, _) = detect(vec!["docker"], vec![]);
         assert!(state.error.unwrap().contains("Docker Desktop"));
     }
 }

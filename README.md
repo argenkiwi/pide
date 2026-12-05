@@ -2,7 +2,7 @@
 
 **Pi Development Environment**: spin up a containerised [Pi](https://github.com/badlogic/pi-mono) coding agent for any project, backed by a local LLM such as Ollama or LM Studio.
 
-PiDE targets a project folder (the current folder unless you give another), checks your container engine, asks which model to use, and drops you into Pi inside a container with the project mounted at `/workspace`. Everything it creates lives under `<project>/.pide/`.
+PiDE targets a project folder (the current folder unless you give another), checks your container engine, asks which models to make available, and drops you into Pi inside a container with the project mounted at `/workspace`. Everything it creates lives under `<project>/.pide/`.
 
 ## Requirements
 
@@ -19,11 +19,17 @@ cargo install --git https://github.com/argenkiwi/pide
 ## Usage
 
 ```bash
-pide                 # set up and launch for the current folder
-pide path/to/project # or for another folder
+pide [--host <host[:port]>] [target]
+
+pide                          # set up and launch for the current folder
+pide path/to/project          # or for another folder
+pide --host gpu-box.lan       # use the LLM server at http://gpu-box.lan:11434
+pide --host localhost:1234    # e.g. LM Studio on this machine
 ```
 
-On the first run PiDE writes the base `Containerfile`, asks for your LLM server address and model, builds the image and launches Pi. Later runs reuse the existing config, so changing the server or model never needs an image rebuild.
+`--host` takes the host and an optional port of the LLM server; the scheme is always `http` and the port defaults to Ollama's `11434`. It overrides the server saved by a previous run, and the new value is saved for the next one.
+
+On the first run PiDE writes the base `Containerfile`, asks for your LLM server address (unless `--host` is given), builds the image and launches Pi. On every run it asks the server which models it offers right now and lets you pick one or more: numbers such as `1,3`, ranges such as `1-3`, or `all`. Models picked last time are marked, and pressing Enter keeps those still available. Changing the server or the models never needs an image rebuild.
 
 ### What PiDE creates
 
@@ -32,7 +38,7 @@ On the first run PiDE writes the base `Containerfile`, asks for your LLM server 
   Containerfile        Image definition; the /containerfile slash command adds project dependencies
   .gitignore           Keeps Pi's session history out of version control
   pi/
-    models.json        One provider, pointing at your LLM server
+    models.json        One provider, pointing at your LLM server and listing the selected models
     settings.json      Default provider and model
     prompts/           Slash commands, e.g. containerfile.md
     sessions/          Pi's session history
@@ -42,7 +48,7 @@ The full behaviour is in [`specs/pide.md`](specs/pide.md).
 
 ## How it is built
 
-PiDE is a walk: a small engine (`src/engine.rs`) runs small nodes (`src/nodes/`) that are wired together by `src/walks/pide.rs`, with every side effect behind a utils trait so tests can mock it.
+PiDE is a single [`anda`](https://github.com/argenkiwi/anda) graph: small synchronous nodes (`src/nodes/`) are wired together by their outcomes in `src/main.rs`. Every side effect goes through narrow port traits (`src/ports/`), implemented by `SystemEnv` for the real world and by `ScriptedEnv` in tests (`src/env/`). See [`AGENTS.md`](AGENTS.md) for the conventions.
 
 ## Development
 
