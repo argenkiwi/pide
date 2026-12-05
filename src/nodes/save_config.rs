@@ -1,223 +1,89 @@
-use crate::nodes::Node;
-use crate::nodes::{HasModel, HasServer, HasTarget};
-use crate::utils::{files, layout, pi_config, server_url};
-use std::io;
-use std::path::{Path, PathBuf};
+use anda::Node;
 
-/// Where [`SaveConfig`] leaves the walk.
+use super::write_or_fail;
+use crate::ports::{Console, Files};
+use crate::state::State;
+use crate::{layout, pi_config, server_url};
+
+/// Where [`SaveConfigNode`] leaves the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Outcome {
+pub enum SaveConfigOutcome {
     /// Pi's configuration was written.
     Saved,
+    /// A file could not be written; the error is recorded.
+    Failed,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("could not write {}", path.display())]
-    Write {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-}
+/// Writes Pi's `models.json` (one provider, every selected model) and `settings.json` (the
+/// default model) on every run, so the saved state matches the session about to start.
+pub struct SaveConfigNode;
 
-pub trait Utils {
-    /// Writes `contents` to `path`, creating parent folders.
-    fn write(&self, path: &Path, contents: &str) -> io::Result<()>;
-    fn print(&self, message: &str);
-}
+impl<E: Console + Files> Node<State, E> for SaveConfigNode {
+    type Outcome = SaveConfigOutcome;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemUtils;
-
-impl Utils for SystemUtils {
-    fn write(&self, path: &Path, contents: &str) -> io::Result<()> {
-        files::write(path, contents)
-    }
-
-    fn print(&self, message: &str) {
-        println!("{message}");
-    }
-}
-
-/// Writes Pi's `models.json` and `settings.json` for the chosen server and model.
-#[derive(Clone, Debug, Default)]
-pub struct SaveConfig<U = SystemUtils> {
-    utils: U,
-}
-
-impl SaveConfig {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl<U> SaveConfig<U> {
-    #[must_use]
-    pub fn with_utils(utils: U) -> Self {
-        Self { utils }
-    }
-}
-
-impl<S, U> Node<S> for SaveConfig<U>
-where
-    S: HasTarget + HasServer + HasModel + Send,
-    U: Utils + Sync,
-{
-    type Outcome = Outcome;
-    type Error = Error;
-
-    async fn run(&self, state: &mut S) -> Result<Outcome, Error> {
+    fn run(&mut self, mut state: State, env: &mut E) -> (State, SaveConfigOutcome) {
         let container_url = server_url::for_container(state.host_url());
-        let target = state.target();
-        self.write(
-            &layout::models_json(target),
-            &pi_config::render_models(&container_url, state.model()),
-        )?;
-        self.write(
-            &layout::settings_json(target),
-            &pi_config::render_settings(state.model()),
-        )?;
-        self.utils.print(&format!(
+        let target = state.target.clone();
+        let models = pi_config::render_models(&container_url, &state.selected);
+        let settings = pi_config::render_settings(&state.model);
+        if !write_or_fail(env, &mut state, &layout::models_json(&target), &models)
+            || !write_or_fail(env, &mut state, &layout::settings_json(&target), &settings)
+        {
+            return (state, SaveConfigOutcome::Failed);
+        }
+        env.write_line(&format!(
             "Saved Pi's configuration to {}.",
-            layout::pi_dir(target).display()
+            layout::pi_dir(&target).display()
         ));
-        *state.container_url_mut() = container_url;
-        Ok(Outcome::Saved)
-    }
-}
-
-impl<U: Utils> SaveConfig<U> {
-    fn write(&self, path: &Path, contents: &str) -> Result<(), Error> {
-        self.utils
-            .write(path, contents)
-            .map_err(|source| Error::Write {
-                path: path.to_path_buf(),
-                source,
-            })
+        state.container_url = container_url;
+        (state, SaveConfigOutcome::Saved)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use crate::env::ScriptedEnv;
+    use std::path::{Path, PathBuf};
 
-    struct MockState {
-        target: PathBuf,
-        host_url: String,
-        container_url: String,
-        model: String,
-    }
-
-    impl HasTarget for MockState {
-        fn target(&self) -> &Path {
-            &self.target
-        }
-        fn target_mut(&mut self) -> &mut PathBuf {
-            &mut self.target
+    fn state() -> State {
+        State {
+            target: PathBuf::from("/p"),
+            host_url: Some("http://localhost:1234".into()),
+            selected: vec!["a".into(), "b".into()],
+            model: "b".into(),
+            ..State::default()
         }
     }
 
-    impl HasServer for MockState {
-        fn host_url(&self) -> &str {
-            &self.host_url
-        }
-        fn host_url_mut(&mut self) -> &mut String {
-            &mut self.host_url
-        }
-        fn container_url(&self) -> &str {
-            &self.container_url
-        }
-        fn container_url_mut(&mut self) -> &mut String {
-            &mut self.container_url
-        }
+    #[test]
+    fn writes_every_selected_model_for_the_container_and_the_default() {
+        let mut env = ScriptedEnv::default();
+
+        let (state, outcome) = SaveConfigNode.run(state(), &mut env);
+
+        assert_eq!(outcome, SaveConfigOutcome::Saved);
+        assert_eq!(state.container_url, "http://host.docker.internal:1234");
+        let saved = pi_config::parse(
+            env.file(Path::new("/p/.pide/pi/models.json")).unwrap(),
+            env.file(Path::new("/p/.pide/pi/settings.json")),
+        )
+        .unwrap();
+        assert_eq!(saved.base_url, "http://host.docker.internal:1234");
+        assert_eq!(saved.models, ["a", "b"]);
+        assert_eq!(saved.model.as_deref(), Some("b"));
     }
 
-    impl HasModel for MockState {
-        fn model(&self) -> &str {
-            &self.model
-        }
-        fn model_mut(&mut self) -> &mut String {
-            &mut self.model
-        }
-    }
-
-    #[derive(Default)]
-    struct MockUtils {
-        fail_writes: bool,
-        written: Mutex<Vec<(PathBuf, String)>>,
-        printed: Mutex<Vec<String>>,
-    }
-
-    impl Utils for &MockUtils {
-        fn write(&self, path: &Path, contents: &str) -> io::Result<()> {
-            if self.fail_writes {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            self.written
-                .lock()
-                .unwrap()
-                .push((path.to_path_buf(), contents.to_string()));
-            Ok(())
-        }
-        fn print(&self, message: &str) {
-            self.printed.lock().unwrap().push(message.to_string());
-        }
-    }
-
-    fn state() -> MockState {
-        MockState {
-            target: "/p".into(),
-            host_url: "http://localhost:11434".into(),
-            container_url: String::new(),
-            model: "qwen3:8b".into(),
-        }
-    }
-
-    #[tokio::test]
-    async fn writes_the_config_with_a_container_reachable_url() {
-        let utils = MockUtils::default();
-        let mut state = state();
-
-        let outcome = SaveConfig::with_utils(&utils)
-            .run(&mut state)
-            .await
-            .unwrap();
-
-        assert_eq!(outcome, Outcome::Saved);
-        assert_eq!(state.container_url, "http://host.docker.internal:11434");
-        assert_eq!(
-            *utils.written.lock().unwrap(),
-            [
-                (
-                    PathBuf::from("/p/.pide/pi/models.json"),
-                    pi_config::render_models("http://host.docker.internal:11434", "qwen3:8b")
-                ),
-                (
-                    PathBuf::from("/p/.pide/pi/settings.json"),
-                    pi_config::render_settings("qwen3:8b")
-                ),
-            ]
-        );
-        assert_eq!(
-            *utils.printed.lock().unwrap(),
-            ["Saved Pi's configuration to /p/.pide/pi."]
-        );
-    }
-
-    #[tokio::test]
-    async fn fails_if_the_config_cannot_be_written() {
-        let utils = MockUtils {
+    #[test]
+    fn records_a_write_failure() {
+        let mut env = ScriptedEnv {
             fail_writes: true,
-            ..MockUtils::default()
+            ..ScriptedEnv::default()
         };
 
-        let result = SaveConfig::with_utils(&utils).run(&mut state()).await;
+        let (state, outcome) = SaveConfigNode.run(state(), &mut env);
 
-        assert!(
-            matches!(result, Err(Error::Write { path, .. }) if path == Path::new("/p/.pide/pi/models.json"))
-        );
+        assert_eq!(outcome, SaveConfigOutcome::Failed);
+        assert!(state.error.unwrap().contains("models.json"));
     }
 }

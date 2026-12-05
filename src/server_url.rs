@@ -1,9 +1,40 @@
 //! Cleaning up LLM server URLs and translating them for use inside a container.
 
-use reqwest::Url;
+use url::Url;
 
 /// Host name a container uses to reach the machine it runs on.
 pub const CONTAINER_HOST: &str = "host.docker.internal";
+
+/// Port used when `--host` names no port: Ollama's.
+pub const DEFAULT_PORT: u16 = 11434;
+
+/// Turns a `--host <host[:port]>` value into a server URL: always `http`, with
+/// [`DEFAULT_PORT`] when no port is given.
+///
+/// Returns `None` unless the host is non-empty and made of letters, digits, `.`, `-` and `_`,
+/// and the port, if given, is a number from 1 to 65535.
+#[must_use]
+pub fn parse_host_arg(arg: &str) -> Option<String> {
+    let (host, port) = match arg.split_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (arg, None),
+    };
+    let host_ok = !host.is_empty()
+        && host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !host_ok {
+        return None;
+    }
+    let port = match port {
+        None => DEFAULT_PORT,
+        Some(port) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            port.parse::<u16>().ok().filter(|&p| p != 0)?
+        }
+        Some(_) => return None,
+    };
+    Some(format!("http://{host}:{port}"))
+}
 
 /// Host names that mean "this machine" and so must be rewritten inside a container.
 const LOOPBACK_HOSTS: &[&str] = &["localhost", "127.0.0.1", "[::1]"];
@@ -50,9 +81,69 @@ pub fn for_container(url: &str) -> String {
     url.to_string()
 }
 
+/// Reverses [`for_container`]: rewrites [`CONTAINER_HOST`] to `localhost`, so a URL saved for the
+/// container can be used from the host. Other URLs are returned unchanged.
+#[must_use]
+pub fn from_container(url: &str) -> String {
+    let Ok(mut parsed) = Url::parse(url) else {
+        return url.to_string();
+    };
+    if parsed.host_str() == Some(CONTAINER_HOST) && parsed.set_host(Some("localhost")).is_ok() {
+        return parsed.as_str().trim_end_matches('/').to_string();
+    }
+    url.to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_host_arg_defaults_to_the_ollama_port_over_http() {
+        assert_eq!(
+            parse_host_arg("localhost").as_deref(),
+            Some("http://localhost:11434")
+        );
+        assert_eq!(
+            parse_host_arg("192.168.1.20:1234").as_deref(),
+            Some("http://192.168.1.20:1234")
+        );
+        assert_eq!(
+            parse_host_arg("gpu-box.lan:65535").as_deref(),
+            Some("http://gpu-box.lan:65535")
+        );
+    }
+
+    #[test]
+    fn parse_host_arg_rejects_malformed_values() {
+        for bad in [
+            "",
+            ":1234",
+            "host:",
+            "host:0",
+            "host:65536",
+            "host:abc",
+            "host:+80",
+            "http://host",
+            "host/path",
+            "a b",
+            "host:1:2",
+        ] {
+            assert_eq!(parse_host_arg(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn from_container_reverses_for_container() {
+        assert_eq!(
+            from_container("http://host.docker.internal:11434"),
+            "http://localhost:11434"
+        );
+        assert_eq!(
+            from_container("http://192.168.1.20:11434"),
+            "http://192.168.1.20:11434"
+        );
+    }
 
     #[test]
     fn normalise_keeps_a_clean_url() {

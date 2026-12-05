@@ -1,147 +1,169 @@
-use crate::nodes::Node;
-use crate::nodes::{HasError, HasTarget};
-use crate::utils::files;
-use std::convert::Infallible;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-/// Where [`ResolveTarget`] leaves the walk.
+use anda::Node;
+
+use super::fail;
+use crate::ports::Files;
+use crate::server_url;
+use crate::state::State;
+
+const USAGE: &str = "Usage: pide [--host <host[:port]>] [target]";
+
+/// Where [`ResolveTargetNode`] leaves the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Outcome {
-    /// The target is an existing folder; it now holds its absolute path.
+pub enum ResolveTargetOutcome {
+    /// The target is an existing folder; its absolute path is recorded.
     Found,
-    /// The target does not exist or is not a folder; the error is recorded.
-    Missing,
+    /// The arguments are malformed or the folder does not exist; the error is recorded.
+    Invalid,
 }
 
-pub trait Utils {
-    /// Returns the absolute path of `path` if it is an existing folder.
-    fn resolve_dir(&self, path: &Path) -> Option<PathBuf>;
-}
+/// Reads `--host` and the target folder from the arguments, validates the host, and makes the
+/// target's path absolute. The current folder is the default target.
+pub struct ResolveTargetNode;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemUtils;
+impl<E: Files> Node<State, E> for ResolveTargetNode {
+    type Outcome = ResolveTargetOutcome;
 
-impl Utils for SystemUtils {
-    fn resolve_dir(&self, path: &Path) -> Option<PathBuf> {
-        files::resolve_dir(path)
-    }
-}
-
-/// Checks that the target folder exists and makes its path absolute.
-#[derive(Clone, Debug, Default)]
-pub struct ResolveTarget<U = SystemUtils> {
-    utils: U,
-}
-
-impl ResolveTarget {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl<U> ResolveTarget<U> {
-    #[must_use]
-    pub fn with_utils(utils: U) -> Self {
-        Self { utils }
-    }
-}
-
-impl<S, U> Node<S> for ResolveTarget<U>
-where
-    S: HasTarget + HasError + Send,
-    U: Utils + Sync,
-{
-    type Outcome = Outcome;
-    type Error = Infallible;
-
-    async fn run(&self, state: &mut S) -> Result<Outcome, Infallible> {
-        Ok(match self.utils.resolve_dir(state.target()) {
-            Some(path) => {
-                *state.target_mut() = path;
-                Outcome::Found
+    fn run(&mut self, mut state: State, env: &mut E) -> (State, ResolveTargetOutcome) {
+        let (host, target) = match parse_args(&state.args) {
+            Ok(parsed) => parsed,
+            Err(message) => {
+                fail(&mut state, message);
+                return (state, ResolveTargetOutcome::Invalid);
             }
-            None => {
-                *state.error_mut() = Some(format!(
+        };
+        if let Some(host) = host {
+            let Some(url) = server_url::parse_host_arg(&host) else {
+                fail(
+                    &mut state,
+                    format!(
+                        "\"{host}\" is not a valid --host value: give a host, optionally followed by :port with a port from 1 to 65535."
+                    ),
+                );
+                return (state, ResolveTargetOutcome::Invalid);
+            };
+            state.host_url = Some(url);
+        }
+        let Some(path) = env.resolve_dir(&target) else {
+            fail(
+                &mut state,
+                format!(
                     "The target folder {} does not exist or is not a folder.",
-                    state.target().display()
-                ));
-                Outcome::Missing
-            }
-        })
+                    target.display()
+                ),
+            );
+            return (state, ResolveTargetOutcome::Invalid);
+        };
+        state.target = path;
+        (state, ResolveTargetOutcome::Found)
     }
+}
+
+/// Splits the arguments into the `--host` value and the target folder.
+fn parse_args(args: &[String]) -> Result<(Option<String>, PathBuf), String> {
+    let mut host = None;
+    let mut target = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        if arg == "--host" {
+            let value = args
+                .next()
+                .ok_or_else(|| format!("--host needs a value. {USAGE}"))?;
+            host = Some(value.clone());
+        } else if let Some(value) = arg.strip_prefix("--host=") {
+            host = Some(value.to_string());
+        } else if arg.starts_with('-') && arg != "-" {
+            return Err(format!("Unknown option {arg}. {USAGE}"));
+        } else if target.is_some() {
+            return Err(format!("Unexpected argument {arg}. {USAGE}"));
+        } else {
+            target = Some(PathBuf::from(arg));
+        }
+    }
+    Ok((host, target.unwrap_or_else(|| PathBuf::from("."))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::env::ScriptedEnv;
+    use std::path::Path;
 
-    #[derive(Default)]
-    struct MockState {
-        target: PathBuf,
-        error: Option<String>,
+    fn resolve(args: &[&str], env: &mut ScriptedEnv) -> (State, ResolveTargetOutcome) {
+        ResolveTargetNode.run(State::new(args.iter().copied()), env)
     }
 
-    impl HasTarget for MockState {
-        fn target(&self) -> &Path {
-            &self.target
-        }
-        fn target_mut(&mut self) -> &mut PathBuf {
-            &mut self.target
-        }
+    #[test]
+    fn records_the_absolute_target_and_no_host_by_default() {
+        let (state, outcome) = resolve(&[], &mut ScriptedEnv::default());
+
+        assert_eq!(outcome, ResolveTargetOutcome::Found);
+        assert_eq!(state.target, Path::new("/home/me/app"));
+        assert_eq!(state.host_url, None);
     }
 
-    impl HasError for MockState {
-        fn error(&self) -> Option<&str> {
-            self.error.as_deref()
-        }
-        fn error_mut(&mut self) -> &mut Option<String> {
-            &mut self.error
-        }
-    }
+    #[test]
+    fn reads_the_host_in_either_form_and_a_target() {
+        for args in [
+            &["--host", "gpu:1234", "app"][..],
+            &["app", "--host=gpu:1234"][..],
+        ] {
+            let (state, outcome) = resolve(args, &mut ScriptedEnv::default());
 
-    struct MockUtils {
-        resolved: Option<&'static str>,
-    }
-
-    impl Utils for MockUtils {
-        fn resolve_dir(&self, _path: &Path) -> Option<PathBuf> {
-            self.resolved.map(PathBuf::from)
+            assert_eq!(outcome, ResolveTargetOutcome::Found, "{args:?}");
+            assert_eq!(state.host_url.as_deref(), Some("http://gpu:1234"));
         }
     }
 
-    #[tokio::test]
-    async fn finds_an_existing_folder_and_makes_it_absolute() {
-        let utils = MockUtils {
-            resolved: Some("/home/me/project"),
+    #[test]
+    fn defaults_the_host_port() {
+        let (state, _) = resolve(&["--host", "localhost"], &mut ScriptedEnv::default());
+
+        assert_eq!(state.host_url.as_deref(), Some("http://localhost:11434"));
+    }
+
+    #[test]
+    fn rejects_a_malformed_host() {
+        let (state, outcome) = resolve(&["--host", "gpu:0"], &mut ScriptedEnv::default());
+
+        assert_eq!(outcome, ResolveTargetOutcome::Invalid);
+        assert!(
+            state
+                .error
+                .unwrap()
+                .starts_with("\"gpu:0\" is not a valid --host")
+        );
+        assert_eq!(state.host_url, None);
+    }
+
+    #[test]
+    fn rejects_bad_arguments() {
+        for (args, start) in [
+            (&["--host"][..], "--host needs a value."),
+            (&["--verbose"][..], "Unknown option --verbose."),
+            (&["a", "b"][..], "Unexpected argument b."),
+        ] {
+            let (state, outcome) = resolve(args, &mut ScriptedEnv::default());
+
+            assert_eq!(outcome, ResolveTargetOutcome::Invalid);
+            assert!(state.error.unwrap().starts_with(start), "{args:?}");
+        }
+    }
+
+    #[test]
+    fn fails_if_the_folder_does_not_exist() {
+        let mut env = ScriptedEnv {
+            resolved: None,
+            ..ScriptedEnv::default()
         };
-        let mut state = MockState {
-            target: ".".into(),
-            ..MockState::default()
-        };
 
-        let Ok(outcome) = ResolveTarget::with_utils(utils).run(&mut state).await;
+        let (state, outcome) = resolve(&["nope"], &mut env);
 
-        assert_eq!(outcome, Outcome::Found);
-        assert_eq!(state.target, Path::new("/home/me/project"));
-        assert_eq!(state.error, None);
-    }
-
-    #[tokio::test]
-    async fn records_an_error_if_the_folder_is_missing() {
-        let utils = MockUtils { resolved: None };
-        let mut state = MockState {
-            target: "nowhere".into(),
-            ..MockState::default()
-        };
-
-        let Ok(outcome) = ResolveTarget::with_utils(utils).run(&mut state).await;
-
-        assert_eq!(outcome, Outcome::Missing);
-        assert_eq!(state.target, Path::new("nowhere"));
+        assert_eq!(outcome, ResolveTargetOutcome::Invalid);
         assert_eq!(
             state.error.as_deref(),
-            Some("The target folder nowhere does not exist or is not a folder.")
+            Some("The target folder nope does not exist or is not a folder.")
         );
     }
 }

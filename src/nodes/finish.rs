@@ -1,114 +1,69 @@
-use crate::nodes::Node;
-use crate::nodes::{HasModel, HasTarget};
-use std::convert::Infallible;
+use anda::Node;
 
-pub trait Utils {
-    fn print(&self, message: &str);
+use crate::ports::Console;
+use crate::state::State;
+
+/// Where [`FinishNode`] leaves the graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FinishOutcome {
+    Done,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemUtils;
+/// Sums up the session after Pi exits: the project, the server and the models made available
+/// (marking the default), with a reminder about `/containerfile`.
+pub struct FinishNode;
 
-impl Utils for SystemUtils {
-    fn print(&self, message: &str) {
-        println!("{message}");
-    }
-}
+impl<E: Console> Node<State, E> for FinishNode {
+    type Outcome = FinishOutcome;
 
-/// Sums up the session after Pi exits. Terminal: it has no outgoing edges.
-#[derive(Clone, Debug, Default)]
-pub struct Finish<U = SystemUtils> {
-    utils: U,
-}
-
-impl Finish {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl<U> Finish<U> {
-    #[must_use]
-    pub fn with_utils(utils: U) -> Self {
-        Self { utils }
-    }
-}
-
-impl<S, U> Node<S> for Finish<U>
-where
-    S: HasTarget + HasModel + Send,
-    U: Utils + Sync,
-{
-    type Outcome = ();
-    type Error = Infallible;
-
-    async fn run(&self, state: &mut S) -> Result<(), Infallible> {
-        self.utils.print(&format!(
-            "Pi has exited (project {}, model {}).",
-            state.target().display(),
-            state.model()
+    fn run(&mut self, state: State, env: &mut E) -> (State, FinishOutcome) {
+        env.write_line(&format!(
+            "Pi has exited. Project: {}",
+            state.target.display()
         ));
-        self.utils
-            .print("Changes made with /containerfile take effect the next time you run pide.");
-        Ok(())
+        env.write_line(&format!("Server: {}", state.host_url()));
+        env.write_line("Models:");
+        for model in &state.selected {
+            let mark = if *model == state.model {
+                " (default)"
+            } else {
+                ""
+            };
+            env.write_line(&format!("  {model}{mark}"));
+        }
+        env.write_line("Changes made with /containerfile take effect the next time you run pide.");
+        (state, FinishOutcome::Done)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
+    use crate::env::ScriptedEnv;
+    use std::path::PathBuf;
 
-    struct MockState {
-        target: PathBuf,
-        model: String,
-    }
-
-    impl HasTarget for MockState {
-        fn target(&self) -> &Path {
-            &self.target
-        }
-        fn target_mut(&mut self) -> &mut PathBuf {
-            &mut self.target
-        }
-    }
-
-    impl HasModel for MockState {
-        fn model(&self) -> &str {
-            &self.model
-        }
-        fn model_mut(&mut self) -> &mut String {
-            &mut self.model
-        }
-    }
-
-    #[derive(Default)]
-    struct MockUtils {
-        printed: Mutex<Vec<String>>,
-    }
-
-    impl Utils for &MockUtils {
-        fn print(&self, message: &str) {
-            self.printed.lock().unwrap().push(message.to_string());
-        }
-    }
-
-    #[tokio::test]
-    async fn summarises_the_session() {
-        let utils = MockUtils::default();
-        let mut state = MockState {
-            target: "/p/app".into(),
-            model: "qwen3:8b".into(),
+    #[test]
+    fn lists_the_project_server_and_models_marking_the_default() {
+        let mut env = ScriptedEnv::default();
+        let state = State {
+            target: PathBuf::from("/p"),
+            host_url: Some("http://localhost:11434".into()),
+            selected: vec!["a".into(), "b".into()],
+            model: "b".into(),
+            ..State::default()
         };
 
-        let Ok(()) = Finish::with_utils(&utils).run(&mut state).await;
+        let (_, outcome) = FinishNode.run(state, &mut env);
 
+        assert_eq!(outcome, FinishOutcome::Done);
         assert_eq!(
-            *utils.printed.lock().unwrap(),
+            env.printed,
             [
-                "Pi has exited (project /p/app, model qwen3:8b).",
+                "Pi has exited. Project: /p",
+                "Server: http://localhost:11434",
+                "Models:",
+                "  a",
+                "  b (default)",
                 "Changes made with /containerfile take effect the next time you run pide.",
             ]
         );

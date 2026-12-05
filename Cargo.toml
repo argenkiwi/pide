@@ -4,15 +4,15 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
+description = "Sets up a containerised Pi coding agent for a project, built as an anda graph."
 
 [dependencies]
-anda = { git = "https://github.com/argenkiwi/anda", rev = "bbe1d4cbe62530f1710724d5c5900974a528ae38" }
-reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls"] }
+anda = { git = "https://github.com/argenkiwi/anda", rev = "ef213837e1264dc83f6773efb0a0bf31b634380f" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.0"
-thiserror = "2"
-tokio = { version = "1", features = ["time", "macros", "rt-multi-thread", "process"] }
+ureq = { version = "3.5.0", features = ["json"] }
+url = "2"
 
 [lints.rust]
 unsafe_code = "forbid"

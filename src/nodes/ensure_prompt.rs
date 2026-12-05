@@ -1,8 +1,9 @@
-use crate::nodes::HasTarget;
-use crate::nodes::Node;
-use crate::utils::{files, layout};
-use std::io;
-use std::path::{Path, PathBuf};
+use anda::Node;
+
+use super::write_or_fail;
+use crate::layout;
+use crate::ports::{Console, Files};
+use crate::state::State;
 
 /// The `/containerfile` slash command: Pi adds the project's dependencies to the Containerfile.
 pub const PROMPT: &str = r#"---
@@ -21,189 +22,79 @@ You can't rebuild the image from inside the container. When you're done, tell th
 $@
 "#;
 
-/// Where [`EnsurePrompt`] leaves the walk.
+/// Where [`EnsurePromptNode`] leaves the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Outcome {
+pub enum EnsurePromptOutcome {
     /// The `/containerfile` prompt exists.
     Ready,
+    /// It could not be written; the error is recorded.
+    Failed,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("could not write {}", path.display())]
-    Write {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-}
+/// Installs the `/containerfile` slash command in the project's Pi configuration if it is
+/// missing, leaving a customised one untouched.
+pub struct EnsurePromptNode;
 
-pub trait Utils {
-    fn exists(&self, path: &Path) -> bool;
-    /// Writes `contents` to `path`, creating parent folders.
-    fn write(&self, path: &Path, contents: &str) -> io::Result<()>;
-    fn print(&self, message: &str);
-}
+impl<E: Console + Files> Node<State, E> for EnsurePromptNode {
+    type Outcome = EnsurePromptOutcome;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemUtils;
-
-impl Utils for SystemUtils {
-    fn exists(&self, path: &Path) -> bool {
-        files::exists(path)
-    }
-
-    fn write(&self, path: &Path, contents: &str) -> io::Result<()> {
-        files::write(path, contents)
-    }
-
-    fn print(&self, message: &str) {
-        println!("{message}");
-    }
-}
-
-/// Installs the `/containerfile` slash command in the project's Pi configuration if missing.
-#[derive(Clone, Debug, Default)]
-pub struct EnsurePrompt<U = SystemUtils> {
-    utils: U,
-}
-
-impl EnsurePrompt {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl<U> EnsurePrompt<U> {
-    #[must_use]
-    pub fn with_utils(utils: U) -> Self {
-        Self { utils }
-    }
-}
-
-impl<S, U> Node<S> for EnsurePrompt<U>
-where
-    S: HasTarget + Send,
-    U: Utils + Sync,
-{
-    type Outcome = Outcome;
-    type Error = Error;
-
-    async fn run(&self, state: &mut S) -> Result<Outcome, Error> {
-        let path = layout::containerfile_prompt(state.target());
-        if !self.utils.exists(&path) {
-            self.utils
-                .write(&path, PROMPT)
-                .map_err(|source| Error::Write {
-                    path: path.clone(),
-                    source,
-                })?;
-            self.utils.print("Added the /containerfile command to Pi.");
+    fn run(&mut self, mut state: State, env: &mut E) -> (State, EnsurePromptOutcome) {
+        let path = layout::containerfile_prompt(&state.target);
+        if !env.exists(&path) {
+            if !write_or_fail(env, &mut state, &path, PROMPT) {
+                return (state, EnsurePromptOutcome::Failed);
+            }
+            env.write_line("Added the /containerfile command to Pi.");
         }
-        Ok(Outcome::Ready)
+        (state, EnsurePromptOutcome::Ready)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use crate::env::ScriptedEnv;
+    use std::path::{Path, PathBuf};
 
-    struct MockState {
-        target: PathBuf,
-    }
+    const PATH: &str = "/p/.pide/pi/prompts/containerfile.md";
 
-    impl HasTarget for MockState {
-        fn target(&self) -> &Path {
-            &self.target
-        }
-        fn target_mut(&mut self) -> &mut PathBuf {
-            &mut self.target
+    fn state() -> State {
+        State {
+            target: PathBuf::from("/p"),
+            ..State::default()
         }
     }
 
-    #[derive(Default)]
-    struct MockUtils {
-        exists: bool,
-        fail_writes: bool,
-        written: Mutex<Vec<(PathBuf, String)>>,
-        printed: Mutex<Vec<String>>,
+    #[test]
+    fn writes_the_prompt_forwarding_arguments() {
+        let mut env = ScriptedEnv::default();
+
+        let (_, outcome) = EnsurePromptNode.run(state(), &mut env);
+
+        assert_eq!(outcome, EnsurePromptOutcome::Ready);
+        assert!(env.file(Path::new(PATH)).unwrap().ends_with("$@\n"));
     }
 
-    impl Utils for &MockUtils {
-        fn exists(&self, _path: &Path) -> bool {
-            self.exists
-        }
-        fn write(&self, path: &Path, contents: &str) -> io::Result<()> {
-            if self.fail_writes {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            self.written
-                .lock()
-                .unwrap()
-                .push((path.to_path_buf(), contents.to_string()));
-            Ok(())
-        }
-        fn print(&self, message: &str) {
-            self.printed.lock().unwrap().push(message.to_string());
-        }
+    #[test]
+    fn leaves_a_customised_prompt_alone() {
+        let mut env = ScriptedEnv::default().with_file(PathBuf::from(PATH), "mine");
+
+        let (_, outcome) = EnsurePromptNode.run(state(), &mut env);
+
+        assert_eq!(outcome, EnsurePromptOutcome::Ready);
+        assert_eq!(env.file(Path::new(PATH)), Some("mine"));
     }
 
-    fn state() -> MockState {
-        MockState {
-            target: "/p".into(),
-        }
-    }
-
-    #[tokio::test]
-    async fn writes_the_prompt_when_missing() {
-        let utils = MockUtils::default();
-
-        let outcome = EnsurePrompt::with_utils(&utils)
-            .run(&mut state())
-            .await
-            .unwrap();
-
-        assert_eq!(outcome, Outcome::Ready);
-        assert_eq!(
-            *utils.written.lock().unwrap(),
-            [(
-                PathBuf::from("/p/.pide/pi/prompts/containerfile.md"),
-                PROMPT.to_string()
-            )]
-        );
-        assert_eq!(
-            *utils.printed.lock().unwrap(),
-            ["Added the /containerfile command to Pi."]
-        );
-    }
-
-    #[tokio::test]
-    async fn keeps_an_existing_prompt() {
-        let utils = MockUtils {
-            exists: true,
-            ..MockUtils::default()
-        };
-
-        let outcome = EnsurePrompt::with_utils(&utils)
-            .run(&mut state())
-            .await
-            .unwrap();
-
-        assert_eq!(outcome, Outcome::Ready);
-        assert!(utils.written.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn fails_if_the_prompt_cannot_be_written() {
-        let utils = MockUtils {
+    #[test]
+    fn records_a_write_failure() {
+        let mut env = ScriptedEnv {
             fail_writes: true,
-            ..MockUtils::default()
+            ..ScriptedEnv::default()
         };
 
-        let result = EnsurePrompt::with_utils(&utils).run(&mut state()).await;
+        let (state, outcome) = EnsurePromptNode.run(state(), &mut env);
 
-        assert!(matches!(result, Err(Error::Write { .. })));
+        assert_eq!(outcome, EnsurePromptOutcome::Failed);
+        assert!(state.error.is_some());
     }
 }

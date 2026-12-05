@@ -1,8 +1,9 @@
-use crate::nodes::HasTarget;
-use crate::nodes::Node;
-use crate::utils::{files, layout};
-use std::io;
-use std::path::{Path, PathBuf};
+use anda::Node;
+
+use super::write_or_fail;
+use crate::layout;
+use crate::ports::{Console, Files};
+use crate::state::State;
 
 /// The Containerfile pide starts every project with: just enough to run Pi.
 pub const BASE_CONTAINERFILE: &str = r#"# Development container for the Pi coding agent, created by pide.
@@ -32,213 +33,101 @@ ENTRYPOINT ["pi"]
 /// Keeps Pi's session history out of version control.
 pub const GITIGNORE: &str = "# Pi session history\npi/sessions/\n";
 
-/// Where [`EnsureContainerfile`] leaves the walk.
+/// Where [`EnsureContainerfileNode`] leaves the graph.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Outcome {
+pub enum EnsureContainerfileOutcome {
     /// The Containerfile and `.gitignore` exist.
     Ready,
+    /// One of them could not be written; the error is recorded.
+    Failed,
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("could not write {}", path.display())]
-    Write {
-        path: PathBuf,
-        #[source]
-        source: io::Error,
-    },
-}
+/// Writes the base `.pide/Containerfile` and `.pide/.gitignore` if they are missing, leaving
+/// existing files untouched.
+pub struct EnsureContainerfileNode;
 
-pub trait Utils {
-    fn exists(&self, path: &Path) -> bool;
-    /// Writes `contents` to `path`, creating parent folders.
-    fn write(&self, path: &Path, contents: &str) -> io::Result<()>;
-    fn print(&self, message: &str);
-}
+impl<E: Console + Files> Node<State, E> for EnsureContainerfileNode {
+    type Outcome = EnsureContainerfileOutcome;
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SystemUtils;
-
-impl Utils for SystemUtils {
-    fn exists(&self, path: &Path) -> bool {
-        files::exists(path)
-    }
-
-    fn write(&self, path: &Path, contents: &str) -> io::Result<()> {
-        files::write(path, contents)
-    }
-
-    fn print(&self, message: &str) {
-        println!("{message}");
-    }
-}
-
-/// Writes the base `.pide/Containerfile` and `.pide/.gitignore` if they are missing.
-#[derive(Clone, Debug, Default)]
-pub struct EnsureContainerfile<U = SystemUtils> {
-    utils: U,
-}
-
-impl EnsureContainerfile {
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl<U> EnsureContainerfile<U> {
-    #[must_use]
-    pub fn with_utils(utils: U) -> Self {
-        Self { utils }
-    }
-}
-
-impl<S, U> Node<S> for EnsureContainerfile<U>
-where
-    S: HasTarget + Send,
-    U: Utils + Sync,
-{
-    type Outcome = Outcome;
-    type Error = Error;
-
-    async fn run(&self, state: &mut S) -> Result<Outcome, Error> {
-        let containerfile = layout::containerfile(state.target());
-        if !self.utils.exists(&containerfile) {
-            self.write(&containerfile, BASE_CONTAINERFILE)?;
-            self.utils.print(&format!(
+    fn run(&mut self, mut state: State, env: &mut E) -> (State, EnsureContainerfileOutcome) {
+        let containerfile = layout::containerfile(&state.target);
+        if !env.exists(&containerfile) {
+            if !write_or_fail(env, &mut state, &containerfile, BASE_CONTAINERFILE) {
+                return (state, EnsureContainerfileOutcome::Failed);
+            }
+            env.write_line(&format!(
                 "Created {} with the base image for Pi.",
                 containerfile.display()
             ));
         }
-        let gitignore = layout::gitignore(state.target());
-        if !self.utils.exists(&gitignore) {
-            self.write(&gitignore, GITIGNORE)?;
+        let gitignore = layout::gitignore(&state.target);
+        if !env.exists(&gitignore) && !write_or_fail(env, &mut state, &gitignore, GITIGNORE) {
+            return (state, EnsureContainerfileOutcome::Failed);
         }
-        Ok(Outcome::Ready)
-    }
-}
-
-impl<U: Utils> EnsureContainerfile<U> {
-    fn write(&self, path: &Path, contents: &str) -> Result<(), Error> {
-        self.utils
-            .write(path, contents)
-            .map_err(|source| Error::Write {
-                path: path.to_path_buf(),
-                source,
-            })
+        (state, EnsureContainerfileOutcome::Ready)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
+    use crate::env::ScriptedEnv;
+    use std::path::{Path, PathBuf};
 
-    struct MockState {
-        target: PathBuf,
-    }
-
-    impl HasTarget for MockState {
-        fn target(&self) -> &Path {
-            &self.target
-        }
-        fn target_mut(&mut self) -> &mut PathBuf {
-            &mut self.target
+    fn state() -> State {
+        State {
+            target: PathBuf::from("/p"),
+            ..State::default()
         }
     }
 
-    #[derive(Default)]
-    struct MockUtils {
-        existing: Vec<PathBuf>,
-        fail_writes: bool,
-        written: Mutex<Vec<(PathBuf, String)>>,
-        printed: Mutex<Vec<String>>,
-    }
+    #[test]
+    fn writes_both_files_when_missing() {
+        let mut env = ScriptedEnv::default();
 
-    impl Utils for &MockUtils {
-        fn exists(&self, path: &Path) -> bool {
-            self.existing.iter().any(|p| p == path)
-        }
-        fn write(&self, path: &Path, contents: &str) -> io::Result<()> {
-            if self.fail_writes {
-                return Err(io::ErrorKind::PermissionDenied.into());
-            }
-            self.written
-                .lock()
-                .unwrap()
-                .push((path.to_path_buf(), contents.to_string()));
-            Ok(())
-        }
-        fn print(&self, message: &str) {
-            self.printed.lock().unwrap().push(message.to_string());
-        }
-    }
+        let (_, outcome) = EnsureContainerfileNode.run(state(), &mut env);
 
-    fn state() -> MockState {
-        MockState {
-            target: "/p".into(),
-        }
-    }
-
-    #[tokio::test]
-    async fn writes_the_base_files_when_missing() {
-        let utils = MockUtils::default();
-
-        let outcome = EnsureContainerfile::with_utils(&utils)
-            .run(&mut state())
-            .await
-            .unwrap();
-
-        assert_eq!(outcome, Outcome::Ready);
+        assert_eq!(outcome, EnsureContainerfileOutcome::Ready);
         assert_eq!(
-            *utils.written.lock().unwrap(),
-            [
-                (
-                    PathBuf::from("/p/.pide/Containerfile"),
-                    BASE_CONTAINERFILE.to_string()
-                ),
-                (PathBuf::from("/p/.pide/.gitignore"), GITIGNORE.to_string()),
-            ]
+            env.file(Path::new("/p/.pide/Containerfile")),
+            Some(BASE_CONTAINERFILE)
         );
+        assert_eq!(env.file(Path::new("/p/.pide/.gitignore")), Some(GITIGNORE));
+        assert_eq!(env.printed.len(), 1);
+    }
+
+    #[test]
+    fn leaves_existing_files_untouched() {
+        let mut env = ScriptedEnv::default()
+            .with_file(PathBuf::from("/p/.pide/Containerfile"), "FROM custom")
+            .with_file(PathBuf::from("/p/.pide/.gitignore"), "mine");
+
+        let (_, outcome) = EnsureContainerfileNode.run(state(), &mut env);
+
+        assert_eq!(outcome, EnsureContainerfileOutcome::Ready);
         assert_eq!(
-            *utils.printed.lock().unwrap(),
-            ["Created /p/.pide/Containerfile with the base image for Pi."]
+            env.file(Path::new("/p/.pide/Containerfile")),
+            Some("FROM custom")
         );
+        assert_eq!(env.file(Path::new("/p/.pide/.gitignore")), Some("mine"));
+        assert!(env.printed.is_empty());
     }
 
-    #[tokio::test]
-    async fn leaves_existing_files_untouched() {
-        let utils = MockUtils {
-            existing: vec![
-                "/p/.pide/Containerfile".into(),
-                "/p/.pide/.gitignore".into(),
-            ],
-            ..MockUtils::default()
-        };
-
-        let outcome = EnsureContainerfile::with_utils(&utils)
-            .run(&mut state())
-            .await
-            .unwrap();
-
-        assert_eq!(outcome, Outcome::Ready);
-        assert!(utils.written.lock().unwrap().is_empty());
-        assert!(utils.printed.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn fails_if_the_containerfile_cannot_be_written() {
-        let utils = MockUtils {
+    #[test]
+    fn records_a_write_failure() {
+        let mut env = ScriptedEnv {
             fail_writes: true,
-            ..MockUtils::default()
+            ..ScriptedEnv::default()
         };
 
-        let result = EnsureContainerfile::with_utils(&utils)
-            .run(&mut state())
-            .await;
+        let (state, outcome) = EnsureContainerfileNode.run(state(), &mut env);
 
+        assert_eq!(outcome, EnsureContainerfileOutcome::Failed);
         assert!(
-            matches!(result, Err(Error::Write { path, .. }) if path == Path::new("/p/.pide/Containerfile"))
+            state
+                .error
+                .unwrap()
+                .starts_with("Could not write /p/.pide/Containerfile")
         );
     }
 }
