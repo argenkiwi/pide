@@ -44,11 +44,11 @@ On the first run PiDE writes the base `Containerfile`, asks for your LLM server 
     sessions/          Pi's session history
 ```
 
-The full behaviour is in [`specs/pide.md`](specs/pide.md).
+The full behaviour is in [`SPECS.md`](SPECS.md).
 
 ## How it is built
 
-PiDE is a single [`anda`](https://github.com/argenkiwi/anda) graph: small synchronous nodes (`src/nodes/`) are wired together by their outcomes in `src/main.rs`. Every side effect goes through narrow port traits (`src/ports/`), implemented by `SystemEnv` for the real world and by `ScriptedEnv` in tests (`src/env/`). See [`AGENTS.md`](AGENTS.md) for the conventions.
+PiDE is a single [`anda`](https://github.com/argenkiwi/anda) graph: small synchronous nodes (`src/nodes/`) are wired together by their outcomes in `src/graph.rs`. Every side effect goes through narrow port traits (`src/ports/`), implemented by `SystemEnv` for the real world and by `ScriptedEnv` in tests (`src/env/`). See [`AGENTS.md`](AGENTS.md) for the conventions.
 
 ## Development
 

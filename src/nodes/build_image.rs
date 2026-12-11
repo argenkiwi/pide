@@ -6,7 +6,7 @@ use crate::ports::{Console, Engine, Files};
 use crate::state::State;
 
 /// Where [`BuildImageNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum BuildImageOutcome {
     /// The image matches the Containerfile, either already or after a build.
     Ready,

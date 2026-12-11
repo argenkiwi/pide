@@ -10,7 +10,7 @@ use crate::state::State;
 const USAGE: &str = "Usage: pide [--host <host[:port]>] [target]";
 
 /// Where [`ResolveTargetNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum ResolveTargetOutcome {
     /// The target is an existing folder; its absolute path is recorded.
     Found,

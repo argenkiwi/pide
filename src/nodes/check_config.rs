@@ -5,7 +5,7 @@ use crate::state::{Previous, State};
 use crate::{layout, pi_config, server_url};
 
 /// Where [`CheckConfigNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum CheckConfigOutcome {
     /// A server URL is known, from `--host` or the saved configuration.
     HostKnown,

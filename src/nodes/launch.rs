@@ -23,7 +23,7 @@ const GIT_IDENTITY: [(&str, &str); 4] = [
 const PI_ENV: [&str; 2] = ["PI_TELEMETRY=0", "PI_SKIP_VERSION_CHECK=1"];
 
 /// Where [`LaunchNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum LaunchOutcome {
     /// Pi ran and exited, whatever its own exit code.
     Exited,

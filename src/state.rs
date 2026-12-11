@@ -7,7 +7,7 @@ pub struct Previous {
     pub model: Option<String>,
 }
 
-/// Shared state passed through every node of the pide graph. See `specs/pide.md`.
+/// Shared state passed through every node of the pide graph. See `SPECS.md`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
     /// Command-line arguments, without the program name.

@@ -9,7 +9,7 @@ use crate::state::State;
 pub const DEFAULT_URL: &str = "http://localhost:11434";
 
 /// Where [`EnterHostNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum EnterHostOutcome {
     /// A valid URL was entered (or the default taken) and recorded.
     Entered,

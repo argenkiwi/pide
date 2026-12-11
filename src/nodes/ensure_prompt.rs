@@ -23,7 +23,7 @@ $@
 "#;
 
 /// Where [`EnsurePromptNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum EnsurePromptOutcome {
     /// The `/containerfile` prompt exists.
     Ready,

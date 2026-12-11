@@ -6,7 +6,7 @@ use crate::state::State;
 use crate::{layout, pi_config, server_url};
 
 /// Where [`SaveConfigNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum SaveConfigOutcome {
     /// Pi's configuration was written.
     Saved,

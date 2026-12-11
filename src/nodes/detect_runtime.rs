@@ -8,7 +8,7 @@ use crate::state::State;
 const ENGINES: [&str; 2] = ["podman", "docker"];
 
 /// Where [`DetectRuntimeNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum DetectRuntimeOutcome {
     /// An engine is installed and running; the runtime is recorded.
     Ready,

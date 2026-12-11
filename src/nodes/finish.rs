@@ -4,7 +4,7 @@ use crate::ports::Console;
 use crate::state::State;
 
 /// Where [`FinishNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum FinishOutcome {
     Done,
 }

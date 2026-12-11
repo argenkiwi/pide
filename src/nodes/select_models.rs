@@ -5,7 +5,7 @@ use crate::ports::{Console, Prompt};
 use crate::state::State;
 
 /// Where [`SelectModelsNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum SelectModelsOutcome {
     /// One or more models and the default model were picked and recorded.
     Selected,

@@ -7,7 +7,7 @@ use crate::state::State;
 const UNKNOWN_ERROR: &str = "pide stopped for an unknown reason.";
 
 /// Where [`FailNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum FailOutcome {
     Done,
 }

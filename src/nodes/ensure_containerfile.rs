@@ -34,7 +34,7 @@ ENTRYPOINT ["pi"]
 pub const GITIGNORE: &str = "# Pi session history\npi/sessions/\n";
 
 /// Where [`EnsureContainerfileNode`] leaves the graph.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, anda::Outcome)]
 pub enum EnsureContainerfileOutcome {
     /// The Containerfile and `.gitignore` exist.
     Ready,
